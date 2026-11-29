@@ -1,6 +1,8 @@
+<img src="assets/automation-desk.png" alt="Automation Desk icon" width="88">
+
 # Automation Desk
 
-Automation Desk is a local Windows app for generating personalized event certificates and preparing one email per participant. Import a roster and certificate template, review the generated PDFs and emails, then choose simulated delivery or send through a verified Gmail account.
+**Automation Desk generates personalized certificates and prepares their emails in one workflow.** Upload a PNG template and a CSV or JSON roster. The app adds each person's name to the template and attaches the resulting PDF to a separate email. Review each PDF and email before simulating delivery or sending the approved batch through Gmail. Every email includes its personalized PDF.
 
 ## Windows executable
 
@@ -11,6 +13,8 @@ Python and Qwen are optional for people running the executable. For live sending
 ## Run from source
 
 From PowerShell in this folder, install dependencies with `python -m pip install -r requirements.txt`. Open `Launch Automation Desk.bat` or run `python main.py` and visit http://127.0.0.1:8765 in your browser.
+
+To create a shortcut with the Automation Desk icon, run `& '.\Launch Automation Desk.bat' --create-shortcut` from PowerShell. Open `Automation Desk.lnk` to launch the app.
 
 1. **Import** a PNG template and a CSV roster or reviewed JSON manifest. Map CSV columns to participant name, student ID, program, and explicit email. Configure the sender, optional Cc, subject, body, and address rule.
 2. **Review** the PDF and email together. Adjust name placement or correct recipient details before approving.

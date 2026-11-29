@@ -256,6 +256,16 @@ def home():
     return HTML
 
 
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    return FileResponse(ROOT / "assets" / "automation-desk.ico", media_type="image/x-icon")
+
+
+@app.get("/automation-desk-icon.png", include_in_schema=False)
+def app_icon():
+    return FileResponse(ROOT / "assets" / "automation-desk.png", media_type="image/png")
+
+
 @app.post("/api/preview/csv")
 def preview_csv(payload: Preview):
     try:
@@ -599,9 +609,9 @@ def send_event(event_id: int, payload: SendRequest):
         db.close()
 
 
-HTML = r'''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Automation Desk</title>
+HTML = r'''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Automation Desk</title><link rel="icon" type="image/png" href="/automation-desk-icon.png">
 <style>*{box-sizing:border-box}body{margin:0;background:#F8FAFC;color:#0F172A;font:14px/1.45 "Segoe UI",system-ui,sans-serif}button,input,select,textarea{font:inherit}button{border:1px solid #1D4ED8;background:#1D4ED8;color:#fff;border-radius:5px;padding:8px 12px;cursor:pointer}button.secondary{background:#fff;color:#1D4ED8}.app{max-width:1500px;margin:auto;padding:20px}.panel{background:#fff;border:1px solid #E2E8F0;border-radius:7px;padding:16px}.top{display:flex;gap:16px;align-items:center;justify-content:space-between;margin-bottom:14px}.counts{display:flex;gap:8px;flex-wrap:wrap}.count{border:1px solid #E2E8F0;background:#fff;padding:6px 10px;border-radius:5px}.count b,.mono{font-family:Consolas,monospace}.tabs{display:flex;gap:8px;margin:12px 0}.tab{background:#fff;color:#475569;border-color:#E2E8F0}.tab.active{background:#1D4ED8;color:#fff}.view{display:none}.view.active{display:block}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.review{display:grid;grid-template-columns:330px minmax(0,1fr);gap:12px}.detail{display:grid;grid-template-columns:minmax(320px,1fr) minmax(320px,1fr);gap:12px}.field{display:flex;flex-direction:column;gap:4px;color:#475569}.field input,.field select,.field textarea,textarea,select{border:1px solid #CBD5E1;border-radius:5px;padding:8px;color:#0F172A;background:#fff}.wide{grid-column:1/-1}.muted{color:#475569}.roster{height:620px;overflow:auto}.person{border:0;border-bottom:1px solid #E2E8F0;background:#fff;color:#0F172A;width:100%;text-align:left;padding:10px}.person.selected{background:#EFF6FF}.badge{font-size:12px;color:#475569}.preview{position:relative;background:#F1F5F9;border:1px solid #E2E8F0;min-height:220px;overflow:hidden}.preview img{width:100%;display:block}.name-overlay{position:absolute;transform:translate(-50%,50%);white-space:nowrap;text-align:center}.controls{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin-top:10px}iframe{width:100%;height:470px;border:1px solid #E2E8F0}.notice{padding:10px;border:1px solid #E2E8F0;background:#F8FAFC;margin:10px 0;white-space:pre-wrap}.hidden{display:none}@media(max-width:900px){.review,.detail,.grid{grid-template-columns:1fr}.controls{grid-template-columns:repeat(2,1fr)}}
-</style><body><div class="app"><header class="top"><div><h1 style="margin:0">Automation Desk</h1><div class="muted" id="activeEvent">No event selected</div></div><select id="eventSwitcher"><option value="">Choose event</option></select><div class="counts"><span class="count">Ready <b id="cReady">0</b></span><span class="count">Skipped <b id="cSkipped">0</b></span><span class="count">Sent <b id="cSent">0</b></span><span class="count">Needs Reconciliation <b id="cRecon">0</b></span></div></header>
+</style><body><div class="app"><header class="top"><div style="display:flex;align-items:center;gap:12px"><img src="/automation-desk-icon.png" alt="" width="44" height="44"><div><h1 style="margin:0">Automation Desk</h1><div class="muted" id="activeEvent">No event selected</div></div></div><select id="eventSwitcher"><option value="">Choose event</option></select><div class="counts"><span class="count">Ready <b id="cReady">0</b></span><span class="count">Skipped <b id="cSkipped">0</b></span><span class="count">Sent <b id="cSent">0</b></span><span class="count">Needs Reconciliation <b id="cRecon">0</b></span></div></header>
 <nav class="tabs"><button class="tab active" data-tab="import">Import</button><button class="tab" data-tab="review">Review</button><button class="tab" data-tab="send">Send</button></nav>
 <section id="import" class="view active panel"><h2>Import event</h2><div class="grid"><label class="field">Event name<input id="eventName"></label><label class="field">Template PNG<input id="templateFile" type="file" accept="image/png"></label><label class="field">Sender<input id="sender" value="" class="mono"></label><label class="field">Cc<input id="cc" value="" class="mono"></label><label class="field">Email subject<input id="subject" value="Your participation certificate"></label><label class="field">Address rule<input id="rule" value="{lowercase_program}{exact_student_id}@example.org" class="mono"></label><label class="field wide">Email body<textarea id="body" rows="5">Dear {name},
 
