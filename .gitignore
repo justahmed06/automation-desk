@@ -1,0 +1,16 @@
+credentials/
+output/
+*.db
+*.db-*
+*.sqlite*
+*.eml
+*.pdf
+*.csv
+*.log
+.env
+.venv/
+__pycache__/
+token*.json
+replay.py
+verify_all.py
+reference-*.json
