@@ -2,7 +2,13 @@
 
 Automation Desk is a local Windows app for generating personalized event certificates and preparing one email per participant. Import a roster and certificate template, review the generated PDFs and emails, then choose simulated delivery or send through a verified Gmail account.
 
-## Run locally
+## Windows executable
+
+Download and run `AutomationDesk.exe` on Windows x64. The executable opens the app in your browser and stores your data under `%LOCALAPPDATA%\Automation Desk`. Keep its console open while using the app.
+
+Python and Qwen are optional for people running the executable. For live sending, place your Desktop OAuth configuration at `%LOCALAPPDATA%\Automation Desk\credentials\credentials.json`. To use the optional correction suggestions, run Ollama with the configured `qwen-json-extractor:latest` model.
+
+## Run from source
 
 From PowerShell in this folder, install dependencies with `python -m pip install -r requirements.txt`. Open `Launch Automation Desk.bat` or run `python main.py` and visit http://127.0.0.1:8765 in your browser.
 
@@ -11,3 +17,5 @@ From PowerShell in this folder, install dependencies with `python -m pip install
 3. **Send** in simulated mode to check the workflow. For live Gmail delivery, create a Google Cloud Desktop OAuth client with the Gmail API enabled, save its client configuration as `credentials/credentials.json`, and use **Verify Gmail account**. The account must match the event sender.
 
 For a demo, use fictional roster entries and template artwork. A live Gmail demo should go only to an inbox you control. Generated PDFs and email previews go under `output/`. The SQLite database, OAuth files, generated output, and original event verification scripts stay local.
+
+To build the executable on Windows x64, install the requirements and PyInstaller, then run `& '.\Build Windows EXE.ps1'` from PowerShell. The build writes `dist\AutomationDesk.exe`.

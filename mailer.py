@@ -1,10 +1,11 @@
 """Delivery building blocks. The UI and reconciliation workflow are not implemented."""
 import base64
 import hashlib
+import os
 from pathlib import Path
 import database
 
-CREDENTIALS = Path(__file__).resolve().parent / 'credentials' / 'credentials.json'
+CREDENTIALS = Path(os.environ.get('DESK_CREDENTIALS_DIR') or Path(__file__).resolve().parent / 'credentials') / 'credentials.json'
 TOKEN = CREDENTIALS.parent / 'token.json'
 SCOPES = ['https://www.googleapis.com/auth/gmail.send', 'https://www.googleapis.com/auth/gmail.readonly']
 
