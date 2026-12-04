@@ -17,5 +17,6 @@ verify_all.py
 reference-*.json
 build/
 dist/
+/dist-qa/
 *.spec
 /Automation Desk.lnk
