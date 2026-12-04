@@ -543,8 +543,24 @@ def propose_correction(event_id: int, payload: OrganizerNote):
         raise HTTPException(503, "Qwen is unavailable or returned invalid data; use manual review") from exc
 
 
+def _event_gmail(event_id, sender, *, connect=False, switch_account=False):
+    try:
+        service, account = mailer.gmail_service(sender, connect=connect, switch_account=switch_account)
+    except mailer.GmailConnectionError as exc:
+        VERIFIED_ACCOUNTS.pop(event_id, None)
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:
+        VERIFIED_ACCOUNTS.pop(event_id, None)
+        log.warning("Event %d: Gmail connection failed (%s)", event_id, type(exc).__name__)
+        raise HTTPException(502, "Could not connect to Gmail. Try Connect Gmail again and check Google's sign-in page.") from exc
+    if switch_account:
+        VERIFIED_ACCOUNTS.clear()
+    VERIFIED_ACCOUNTS[event_id] = account
+    return service, account
+
+
 @app.post("/api/events/{event_id}/gmail/verify")
-def verify_gmail(event_id: int):
+def verify_gmail(event_id: int, switch_account: bool = False):
     db = database.connect()
     try:
         event = db.execute("SELECT sender FROM events WHERE id=?", (event_id,)).fetchone()
@@ -552,13 +568,7 @@ def verify_gmail(event_id: int):
         expected = event["sender"]
     finally:
         db.close()
-    if not mailer.CREDENTIALS.exists():
-        raise HTTPException(400, f"Place credentials.json at {mailer.CREDENTIALS}")
-    try:
-        account = mailer.verify_account(mailer.gmail_service(), expected)
-    except Exception as exc:
-        raise HTTPException(400, str(exc)) from exc
-    VERIFIED_ACCOUNTS[event_id] = account
+    _, account = _event_gmail(event_id, expected, connect=True, switch_account=switch_account)
     return {"verified_account": account}
 
 
@@ -569,15 +579,17 @@ def approve_event(event_id: int, payload: ApprovalRequest):
     try:
         event = db.execute("SELECT * FROM events WHERE id=?", (event_id,)).fetchone()
         if not event: raise HTTPException(404, "Event not found")
-        if payload.mode == "live" and VERIFIED_ACCOUNTS.get(event_id, "").casefold() != event["sender"].casefold():
-            raise HTTPException(400, "Verify the configured sender first")
+        if payload.mode == "live":
+            _event_gmail(event_id, event["sender"])
         approved = 0
         with db:
             for recipient in db.execute("SELECT * FROM recipients WHERE event_id=? AND status='READY'", (event_id,)):
                 digest = mailer.content_hash(Path(json.loads(recipient["data"])["eml_path"]).read_bytes())
-                db.execute("UPDATE delivery SET approval_hash=?,state=CASE WHEN state='SENT' THEN state ELSE 'PENDING' END WHERE recipient_id=? AND mode=?",
-                           (digest, recipient["id"], payload.mode))
-                approved += 1
+                updated = db.execute(
+                    "UPDATE delivery SET approval_hash=? WHERE recipient_id=? AND mode=? "
+                    "AND state IN ('PENDING','FAILED')", (digest, recipient["id"], payload.mode)
+                )
+                approved += updated.rowcount
         return {"approved": approved, "mode": payload.mode}
     finally:
         db.close()
@@ -592,10 +604,9 @@ def send_event(event_id: int, payload: SendRequest):
     try:
         event = db.execute("SELECT * FROM events WHERE id=?", (event_id,)).fetchone()
         if not event: raise HTTPException(404, "Event not found")
-        authenticated = event["sender"] if payload.mode == "simulated" else VERIFIED_ACCOUNTS.get(event_id, "")
-        if payload.mode == "live" and authenticated.casefold() != event["sender"].casefold():
-            raise HTTPException(400, "Verified Gmail account does not match sender")
-        service = mailer.gmail_service() if payload.mode == "live" else None
+        service, authenticated = (None, event["sender"])
+        if payload.mode == "live":
+            service, authenticated = _event_gmail(event_id, event["sender"])
         results = {"SENT": 0, "FAILED": 0, "NEEDS_RECONCILIATION": 0, "SKIPPED": 0}
         for recipient in db.execute("SELECT * FROM recipients WHERE event_id=? AND status='READY'", (event_id,)).fetchall():
             message = Path(json.loads(recipient["data"])["eml_path"]).read_bytes()
@@ -619,7 +630,7 @@ Your certificate of participation is attached.
 
 Best regards</textarea></label><label class="field wide">Roster CSV or reviewed JSON<input id="rosterFile" type="file" accept=".csv,.json"></label></div><button id="previewImport">Preview roster</button><div id="mapping" class="grid"></div><pre id="importResult" class="notice"></pre><button id="saveEvent">Save event and generate</button></section>
 <section id="review" class="view"><div class="panel"><h2>Certificate placement</h2><div class="preview"><img id="templatePreview"><span id="nameOverlay" class="name-overlay"></span></div><div class="controls"><label class="field">X<input id="px" type="number"></label><label class="field">Y<input id="py" type="number"></label><label class="field">Max Width<input id="pwidth" type="number"></label><label class="field">Font<select id="pfont"><option>Times-BoldItalic</option><option>Helvetica</option><option>Helvetica-Bold</option><option>Times-Bold</option><option>Courier-Bold</option></select></label><label class="field">Size<input id="psize" type="number"></label><label class="field">Color<input id="pcolor" type="color"></label></div><p>Longest-name preview: <b id="longest"></b></p><button id="savePlacement">Regenerate batch</button></div><div class="review" style="margin-top:12px"><aside class="panel"><input id="search" placeholder="Search name or ID" style="width:100%;padding:8px"><select id="filter" style="width:100%;margin:8px 0"><option>All</option><option>Ready</option><option>Flagged</option><option>Skipped</option></select><div id="roster" class="roster"></div></aside><main class="panel"><div id="empty">Select a participant.</div><div id="recipientDetail" class="hidden detail"><iframe id="pdf"></iframe><div><h3>Recipient and email</h3><label class="field">Name<input id="rname"></label><label class="field">Student ID<input id="rid" class="mono"></label><label class="field">Program<input id="rprogram"></label><label class="field">Explicit email<input id="remail" class="mono"></label><label class="field">Selected To<input id="rselected" class="mono"></label><button id="saveRecipient">Save and regenerate</button><h3>Email preview</h3><pre id="emailPreview" class="notice"></pre><h3>Organizer correction</h3><textarea id="qnote" rows="3" style="width:100%"></textarea><button id="askQwen">Get Qwen proposal</button><pre id="qresult" class="notice"></pre><button id="applyQwen" class="secondary">Apply proposal to form</button></div></div></main></div></section>
-<section id="send" class="view panel"><h2>Approve and send</h2><div id="sendSummary"></div><p>Verified Gmail account: <span id="verified" class="mono">Not verified</span></p><button id="verifyGmail" class="secondary">Verify Gmail account</button><label class="field" style="max-width:260px">Mode<select id="mode"><option value="simulated">Simulated</option><option value="live">Live Gmail</option></select></label><label><input type="checkbox" id="approvalCheck"> I reviewed recipients, headers, bodies, and attachments.</label><div style="margin-top:10px"><button id="approve">Bind approval</button> <button id="sendBatch">Send approved batch</button></div><pre id="sendResult" class="notice"></pre></section></div>
+<section id="send" class="view panel"><h2>Approve and send</h2><div id="sendSummary"></div><p>Verified Gmail account: <span id="verified" class="mono">Not verified</span></p><button id="verifyGmail" class="secondary">Connect Gmail</button> <button id="switchGmail" class="secondary">Switch Gmail account</button><label class="field" style="max-width:260px">Mode<select id="mode"><option value="simulated">Simulated</option><option value="live">Live Gmail</option></select></label><label><input type="checkbox" id="approvalCheck"> I reviewed recipients, headers, bodies, and attachments.</label><div style="margin-top:10px"><button id="approve">Bind approval</button> <button id="sendBatch">Send approved batch</button></div><pre id="sendResult" class="notice"></pre></section></div>
 <script>
 const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));let current=null,selected=null,rosterText='',rosterFormat='',qproposal=null;
 async function api(url,options={}){let r=await fetch(url,{headers:{'Content-Type':'application/json',...(options.headers||{})},...options});let j=await r.json().catch(()=>({detail:r.statusText}));if(!r.ok)throw Error(j.detail||'Request failed');return j}
@@ -821,7 +832,28 @@ $('#applyQwen').onclick = () => {
     if (proposal.student_id) $('#rid').value = proposal.student_id;
     if (proposal.program) $('#rprogram').value = proposal.program;
 };
-$('#verifyGmail').onclick=async()=>{try{let r=await api(`/api/events/${current.id}/gmail/verify`,{method:'POST'});$('#verified').textContent=r.verified_account}catch(e){$('#sendResult').textContent=e.message}};$('#approve').onclick=async()=>{try{if(!$('#approvalCheck').checked)throw Error('Confirm review first');$('#sendResult').textContent=JSON.stringify(await api(`/api/events/${current.id}/approve`,{method:'POST',body:JSON.stringify({mode:$('#mode').value})}),null,2)}catch(e){$('#sendResult').textContent=e.message}};$('#sendBatch').onclick=async()=>{try{let mode=$('#mode').value;if(!$('#approvalCheck').checked)throw Error('Confirm review first');let confirm_live=mode==='live'&&confirm('This sends real Gmail messages. Continue?');if(mode==='live'&&!confirm_live)return;let r=await api(`/api/events/${current.id}/send`,{method:'POST',body:JSON.stringify({mode,confirm_live})});$('#sendResult').textContent=JSON.stringify(r.results,null,2);await loadEvent(current.id)}catch(e){$('#sendResult').textContent=e.message}};
+async function connectGmail(switchAccount) {
+    if (!current) return;
+    const eventId = current.id;
+    const buttons = [$('#verifyGmail'), $('#switchGmail')];
+    for (const button of buttons) button.disabled = true;
+    $('#sendResult').textContent = 'Checking Gmail. If Google opens in your browser, finish signing in there.';
+    try {
+        const result = await api(`/api/events/${eventId}/gmail/verify?switch_account=${switchAccount}`, {method: 'POST'});
+        if (current?.id !== eventId) return;
+        $('#verified').textContent = result.verified_account;
+        $('#sendResult').textContent = 'Gmail connected.';
+    } catch (error) {
+        if (current?.id !== eventId) return;
+        $('#verified').textContent = 'Not verified';
+        $('#sendResult').textContent = error.message;
+    } finally {
+        for (const button of buttons) button.disabled = false;
+    }
+}
+$('#verifyGmail').onclick = () => connectGmail(false);
+$('#switchGmail').onclick = () => connectGmail(true);
+$('#approve').onclick=async()=>{try{if(!$('#approvalCheck').checked)throw Error('Confirm review first');$('#sendResult').textContent=JSON.stringify(await api(`/api/events/${current.id}/approve`,{method:'POST',body:JSON.stringify({mode:$('#mode').value})}),null,2)}catch(e){$('#sendResult').textContent=e.message}};$('#sendBatch').onclick=async()=>{try{let mode=$('#mode').value;if(!$('#approvalCheck').checked)throw Error('Confirm review first');let confirm_live=mode==='live'&&confirm('This sends real Gmail messages. Continue?');if(mode==='live'&&!confirm_live)return;let r=await api(`/api/events/${current.id}/send`,{method:'POST',body:JSON.stringify({mode,confirm_live})});$('#sendResult').textContent=JSON.stringify(r.results,null,2);await loadEvent(current.id)}catch(e){$('#sendResult').textContent=e.message}};
 refreshEvents();
 </script></body></html>'''
 
