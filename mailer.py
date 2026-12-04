@@ -4,7 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from tempfile import TemporaryDirectory
 from threading import Lock
 import database
 
@@ -38,23 +38,30 @@ def _desktop_client():
 
 def _save_token(creds):
     TOKEN.parent.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile(mode='w', encoding='utf-8', dir=TOKEN.parent, delete=False) as stream:
-        temp_path = Path(stream.name)
-        stream.write(creds.to_json())
-    try:
+    with TemporaryDirectory(dir=TOKEN.parent) as directory:
+        temp_path = Path(directory) / TOKEN.name
+        temp_path.write_text(creds.to_json(), encoding='utf-8')
         temp_path.replace(TOKEN)
-    finally:
-        temp_path.unlink(missing_ok=True)
+
+def _exact_scopes(scopes):
+    if not isinstance(scopes, (list, tuple, set)) or not all(isinstance(scope, str) for scope in scopes):
+        return False
+    # Google may express the OpenID email scope with its short name.
+    normalized = {SCOPES[1] if scope == 'email' else scope for scope in scopes}
+    return normalized == set(SCOPES)
 
 def _verify_identity(creds, expected):
     from google.auth.transport.requests import AuthorizedSession
 
     with AuthorizedSession(creds) as session:
         response = session.get(USERINFO, timeout=10)
+        if response.status_code in (401, 403):
+            raise GmailConnectionError('Gmail authorization is no longer usable. Choose Switch Gmail account to reconnect.')
         response.raise_for_status()
         identity = response.json()
     account = identity.get('email', '')
-    if identity.get('email_verified') is not True or account.casefold() != expected.strip().casefold():
+    if (identity.get('email_verified') is not True or not isinstance(account, str)
+            or account.casefold() != expected.strip().casefold()):
         raise GmailConnectionError(
             f'The connected Google account does not match {expected}. Choose Switch Gmail account and select the event sender.'
         )
@@ -75,10 +82,12 @@ def gmail_service(expected, *, connect=False, switch_account=False):
             try:
                 saved = json.loads(TOKEN.read_text(encoding='utf-8'))
                 if (saved['client_id'] == config['installed']['client_id']
-                        and set(SCOPES).issubset(saved['scopes'])):
-                    creds = Credentials.from_authorized_user_info(saved)
+                        and _exact_scopes(saved['scopes'])):
+                    creds = Credentials.from_authorized_user_info(saved, scopes=SCOPES)
                     if not creds.valid:
                         creds.refresh(Request())
+                    if creds.granted_scopes is not None and not _exact_scopes(creds.granted_scopes):
+                        creds = None
             except (OSError, ValueError, TypeError, KeyError, RefreshError):
                 creds = None
         if creds is None:
@@ -91,9 +100,12 @@ def gmail_service(expected, *, connect=False, switch_account=False):
                 login_hint=expected, prompt='select_account consent',
             )
         granted = creds.granted_scopes
-        if granted is not None and not set(SCOPES).issubset(granted):
-            raise GmailConnectionError('Google did not grant all required permissions. Connect Gmail again and allow sending.')
-        account = _verify_identity(creds, expected)
+        if granted is not None and not _exact_scopes(granted):
+            raise GmailConnectionError('Google granted a different set of permissions. Revoke the previous grant and reconnect Gmail.')
+        try:
+            account = _verify_identity(creds, expected)
+        except RefreshError as exc:
+            raise GmailConnectionError('Gmail authorization expired or was revoked. Choose Switch Gmail account to reconnect.') from exc
         service = build('gmail', 'v1', credentials=creds, cache_discovery=False)
         _save_token(creds)
         return service, account
