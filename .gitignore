@@ -11,6 +11,7 @@ output/
 .venv/
 __pycache__/
 token*.json
+/assets/gmail-oauth-client.json
 replay.py
 verify_all.py
 reference-*.json
