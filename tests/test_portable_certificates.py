@@ -1,10 +1,12 @@
 import base64
 import io
 import json
+import os
 import shutil
+import subprocess
 import tempfile
 import unittest
-from contextlib import closing
+from contextlib import chdir, closing
 from email import policy
 from email.parser import BytesParser
 from pathlib import Path
@@ -15,6 +17,59 @@ from PIL import Image
 
 import database
 import main
+
+
+class OutputFileTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.batch = self.root / "batch"
+        self.batch.mkdir()
+        self.outside = self.root / "batch-backup"
+        self.outside.mkdir()
+
+    def test_relative_batch_resolves_to_an_absolute_path(self):
+        with chdir(self.root):
+            path = main._output_file({"output_dir": "batch"}, "Certificates", "participant.pdf")
+        self.assertEqual(path, self.batch / "Certificates" / "participant.pdf")
+
+    def test_rejects_traversal_and_absolute_paths_outside_batch(self):
+        attempts = (
+            ("..", "batch-backup/participant.pdf"),
+            ("Certificates", "../../batch-backup/participant.pdf"),
+            ("Certificates", str(self.outside / "participant.pdf")),
+        )
+        for folder, filename in attempts:
+            with self.subTest(folder=folder, filename=filename):
+                self.assert_outside_batch(folder, filename)
+
+    def test_rejects_directory_link_escape(self):
+        link = self.batch / "Certificates"
+        self.make_directory_link(link)
+        self.assert_outside_batch("Certificates", "participant.pdf")
+
+    def test_rejects_an_event_batch_redirected_to_another_directory(self):
+        event_dir = self.root / "Demo-1"
+        event_dir.mkdir()
+        self.make_directory_link(event_dir / "batch-001")
+        with patch.object(main, "OUTPUT_ROOT", self.root), self.assertRaises(HTTPException) as raised:
+            main._settings({"id": 1, "name": "Demo", "settings": "{}"})
+        self.assertEqual(raised.exception.status_code, 409)
+
+    def make_directory_link(self, link):
+        try:
+            link.symlink_to(self.outside, target_is_directory=True)
+        except OSError as exc:
+            if os.name != "nt" or getattr(exc, "winerror", None) not in {5, 1314}:
+                raise
+            # Windows supports directory junctions without symlink privileges.
+            subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(link), str(self.outside)],
+                           check=True, capture_output=True)
+        self.assertEqual(link.resolve(), self.outside)
+
+    def assert_outside_batch(self, folder, filename):
+        with self.assertRaises(HTTPException) as raised:
+            main._output_file({"output_dir": str(self.batch)}, folder, filename)
+        self.assertEqual(raised.exception.status_code, 409)
 
 
 class PortableCertificateTests(unittest.TestCase):

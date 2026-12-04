@@ -111,14 +111,16 @@ def _settings(row) -> dict:
             break
     else:
         folder = choices[0]
+        if folder.resolve() != folder:
+            raise HTTPException(409, "The event's output folder redirects outside its expected path")
     settings.update(output_dir=str(folder), template_path=str(folder / "template.png"))
     return settings
 
 
 def _output_file(settings: dict, folder: str, filename: str) -> Path:
-    batch = Path(settings["output_dir"])
-    path = batch / folder / filename
-    if not path.resolve().is_relative_to(batch):
+    batch = Path(settings["output_dir"]).resolve()
+    path = (batch / folder / filename).resolve()
+    if not path.is_relative_to(batch):
         raise HTTPException(409, "The output file is outside this event's batch")
     return path
 
