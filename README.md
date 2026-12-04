@@ -10,6 +10,8 @@ Download and run `AutomationDesk.exe` on Windows x64. The executable opens the a
 
 Python is bundled. To use the optional correction suggestions, run Ollama with the configured `qwen-json-extractor:latest` model.
 
+To use the packaged app with an existing workspace, place it at `dist\AutomationDesk.exe` and run `Launch Packaged Automation Desk.bat` from the workspace containing `desk.db`. When moving a workspace, keep `desk.db`, `output\`, and `credentials\` together. Close the app before copying them.
+
 For live sending, choose **Connect Gmail** and complete Google's consent screen. Builds without the publisher's OAuth configuration need a Google Desktop OAuth file at `%LOCALAPPDATA%\Automation Desk\credentials\credentials.json`. Each organizer authorizes their own Gmail account. Use **Switch Gmail account** to choose a different sender or reconnect after access expires or is revoked.
 
 ## Run from source

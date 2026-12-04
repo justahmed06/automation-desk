@@ -11,7 +11,7 @@ import shutil
 from time import perf_counter
 from email.message import EmailMessage
 from email.policy import SMTP
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from tempfile import TemporaryDirectory
 from urllib.parse import quote
 
@@ -98,7 +98,48 @@ class SendRequest(BaseModel):
 
 
 def _settings(row) -> dict:
-    return json.loads(row["settings"] or "{}")
+    settings = json.loads(row["settings"] or "{}")
+    root = OUTPUT_ROOT.resolve()
+    event_dir = root / f"{_slug(row['name'])}-{row['id']}"
+    batch = event_dir / "batch-001"
+    # Prefer the original layout if both layouts exist after a move.
+    choices = (batch, event_dir)
+    if PureWindowsPath(settings.get("output_dir") or "").name == event_dir.name:
+        choices = (event_dir, batch)
+    for folder in choices:
+        if folder.resolve() == folder and (folder / "template.png").is_file():
+            break
+    else:
+        folder = choices[0]
+        if folder.resolve() != folder:
+            raise HTTPException(409, "The event's output folder redirects outside its expected path")
+    settings.update(output_dir=str(folder), template_path=str(folder / "template.png"))
+    return settings
+
+
+def _output_file(settings: dict, folder: str, filename: str) -> Path:
+    batch = Path(settings["output_dir"]).resolve()
+    path = (batch / folder / filename).resolve()
+    if not path.is_relative_to(batch):
+        raise HTTPException(409, "The output file is outside this event's batch")
+    return path
+
+
+def _recipient_file(settings: dict, data: dict, folder: str, field: str) -> Path | None:
+    saved = data.get(field)
+    if not saved:
+        return None
+    name = PureWindowsPath(saved).name
+    if not name or name in {".", ".."}:
+        return None
+    return _output_file(settings, folder, name)
+
+
+def _email_bytes(settings: dict, data: dict) -> bytes:
+    path = _recipient_file(settings, data, "Email previews", "eml_path")
+    if not path or not path.is_file():
+        raise HTTPException(409, "An email preview is missing. Regenerate and review the batch.")
+    return path.read_bytes()
 
 
 def _placement(row) -> dict:
@@ -135,8 +176,11 @@ def _render_event(db, event_id: int, recipient_id: int | None = None) -> None:
     if not event:
         raise ValueError("Event not found")
     settings, placement = _settings(event), _placement(event)
-    output = Path(settings["output_dir"])
-    certs, emails = output / "Certificates", output / "Email previews"
+    template = _output_file(settings, "", "template.png")
+    if not template.is_file():
+        raise HTTPException(404, "The certificate template is missing from this event's output folder")
+    certs = _output_file(settings, "Certificates", "")
+    emails = _output_file(settings, "Email previews", "")
     certs.mkdir(parents=True, exist_ok=True)
     emails.mkdir(parents=True, exist_ok=True)
     for folder in (certs, emails):
@@ -146,8 +190,12 @@ def _render_event(db, event_id: int, recipient_id: int | None = None) -> None:
     records = db.execute("SELECT * FROM recipients WHERE event_id=? ORDER BY id", (event_id,)).fetchall()
     parsed = [(record, json.loads(record["data"])) for record in records]
     names: dict[str, int] = {}
+    reserved = set()
     for _, data in parsed:
-        names[data["name"].casefold()] = names.get(data["name"].casefold(), 0) + 1
+        name_slug = _slug(data["name"]).casefold()
+        names[name_slug] = names.get(name_slug, 0) + 1
+        if data.get("certificate"):
+            reserved.add(PureWindowsPath(data["certificate"]).name.casefold())
     font = placement["font"] if placement["font"] in ALLOWED_FONTS else "Times-BoldItalic"
     color = placement["color"] if re.fullmatch(r"#[0-9a-fA-F]{6}", placement["color"]) else "#24345c"
     legibility_reason = "Name cannot fit legibly at the current placement"
@@ -160,7 +208,7 @@ def _render_event(db, event_id: int, recipient_id: int | None = None) -> None:
     updates: list[tuple[str, str, str, int]] = []
     with TemporaryDirectory() as render_tmp:
         render_image = Path(render_tmp) / "template.jpg"
-        with Image.open(settings["template_path"]) as source:
+        with Image.open(template) as source:
             if source.mode in ("RGBA", "LA") or (source.mode == "P" and "transparency" in source.info):
                 rgba = source.convert("RGBA")
                 artwork = Image.alpha_composite(Image.new("RGBA", rgba.size, "white"), rgba).convert("RGB")
@@ -173,9 +221,17 @@ def _render_event(db, event_id: int, recipient_id: int | None = None) -> None:
             artwork.save(render_image, "JPEG", quality=86, optimize=True)
         for index, (record, data) in enumerate(targets, start=1):
             name, sid = data["name"], data["student_id"]
-            filename = Path(data.get("certificate") or _safe_certificate_name(
-                event["name"], name, sid, names[name.casefold()] > 1)).name
-            certificate = certs / filename
+            if data.get("certificate"):
+                filename = PureWindowsPath(data["certificate"]).name
+            else:
+                duplicate = names[_slug(name).casefold()] > 1
+                filename = _safe_certificate_name(event["name"], name, sid, duplicate)
+                if filename.casefold() in reserved:
+                    filename = _safe_certificate_name(event["name"], name, sid, True)
+                while filename.casefold() in reserved:
+                    filename = f"{Path(filename).stem} - {record['id']}.pdf"
+            reserved.add(filename.casefold())
+            certificate = _output_file(settings, "Certificates", filename)
             size = min(float(placement["size"]), float(placement["max_width"]) /
                        max(stringWidth(name, font, 1), .01))
             data["legibility_flag"] = size < float(placement.get("minimum_size", 14))
@@ -212,7 +268,7 @@ def _render_event(db, event_id: int, recipient_id: int | None = None) -> None:
             message.set_content(settings["body"].replace("{name}", name))
             message.add_attachment(pdf_bytes, maintype="application",
                                    subtype="pdf", filename=filename)
-            eml = emails / f"{sid}.eml"
+            eml = _output_file(settings, "Email previews", f"{sid}.eml")
             eml.write_bytes(message.as_bytes())
             data.update(certificate=filename, pdf_path=str(certificate), eml_path=str(eml))
             updates.append((new_status, new_reason, json.dumps(data), record["id"]))
@@ -368,7 +424,7 @@ def delete_event(event_id: int):
     try:
         with db:
             db.execute("BEGIN IMMEDIATE")
-            event = db.execute("SELECT name,settings FROM events WHERE id=?", (event_id,)).fetchone()
+            event = db.execute("SELECT id,name,settings FROM events WHERE id=?", (event_id,)).fetchone()
             if not event:
                 raise HTTPException(404, "Event not found")
             folder = OUTPUT_ROOT.resolve() / f"{_slug(event['name'])}-{event_id}"
@@ -416,10 +472,15 @@ def recipient_pdf(event_id: int, recipient_id: int):
             data = json.loads(row["data"])
             if row["status"] != "READY" and not data.get("legibility_flag"):
                 raise HTTPException(404, "No certificate for this recipient")
-            if not data.get("pdf_path") or not Path(data["pdf_path"]).is_file():
+            event = db.execute("SELECT id,name,settings FROM events WHERE id=?", (event_id,)).fetchone()
+            settings = _settings(event)
+            path = _recipient_file(settings, data, "Certificates", "pdf_path")
+            if not path or not path.is_file():
                 _render_event(db, event_id, recipient_id)
                 data = json.loads(db.execute("SELECT data FROM recipients WHERE id=?", (recipient_id,)).fetchone()[0])
-            path = Path(data["pdf_path"])
+                path = _recipient_file(settings, data, "Certificates", "pdf_path")
+            if not path or not path.is_file():
+                raise HTTPException(404, "Certificate preview not found")
             return FileResponse(path, media_type="application/pdf", filename=path.name,
                                 content_disposition_type="inline", headers={"Cache-Control": "no-store"})
     finally:
@@ -428,14 +489,16 @@ def recipient_pdf(event_id: int, recipient_id: int):
 
 @app.get("/api/events/{event_id}/files/{folder}/{filename}")
 def event_file(event_id: int, folder: str, filename: str):
-    if Path(filename).name != filename or folder not in {"Certificates", "Email previews", "template"}:
+    if (PureWindowsPath(filename).name != filename or filename in {".", ".."}
+            or folder not in {"Certificates", "Email previews", "template"}):
         raise HTTPException(400, "Invalid path")
     db = database.connect()
     try:
-        event = db.execute("SELECT settings FROM events WHERE id=?", (event_id,)).fetchone()
+        event = db.execute("SELECT id,name,settings FROM events WHERE id=?", (event_id,)).fetchone()
         if not event: raise HTTPException(404, "Event not found")
-        settings = json.loads(event["settings"])
-        path = Path(settings["template_path"]) if folder == "template" else Path(settings["output_dir"]) / folder / filename
+        settings = _settings(event)
+        path = (_output_file(settings, "", "template.png") if folder == "template"
+                else _output_file(settings, folder, filename))
         if not path.is_file(): raise HTTPException(404, "File not found")
         return FileResponse(path, media_type="application/pdf" if path.suffix == ".pdf" else None,
                             filename=path.name, content_disposition_type="inline")
@@ -504,7 +567,7 @@ def update_recipient(recipient_id: int, payload: RecipientUpdate):
                 for field in ("email", "derived_email", "selected_email")
             ):
                 raise HTTPException(409, "Another recipient already uses that address")
-        if revised["status"] == "READY":
+        if revised["status"] == "READY" and revised["name"] == current.get("name"):
             revised["certificate"] = current.get("certificate")
         with db:
             db.execute("UPDATE recipients SET student_id=?,data=?,status=?,reason=? WHERE id=?",
@@ -582,9 +645,10 @@ def approve_event(event_id: int, payload: ApprovalRequest):
         if payload.mode == "live":
             _event_gmail(event_id, event["sender"])
         approved = 0
+        settings = _settings(event)
         with db:
             for recipient in db.execute("SELECT * FROM recipients WHERE event_id=? AND status='READY'", (event_id,)):
-                digest = mailer.content_hash(Path(json.loads(recipient["data"])["eml_path"]).read_bytes())
+                digest = mailer.content_hash(_email_bytes(settings, json.loads(recipient["data"])))
                 updated = db.execute(
                     "UPDATE delivery SET approval_hash=? WHERE recipient_id=? AND mode=? "
                     "AND state IN ('PENDING','FAILED')", (digest, recipient["id"], payload.mode)
@@ -608,8 +672,9 @@ def send_event(event_id: int, payload: SendRequest):
         if payload.mode == "live":
             service, authenticated = _event_gmail(event_id, event["sender"])
         results = {"SENT": 0, "FAILED": 0, "NEEDS_RECONCILIATION": 0, "SKIPPED": 0}
+        settings = _settings(event)
         for recipient in db.execute("SELECT * FROM recipients WHERE event_id=? AND status='READY'", (event_id,)).fetchall():
-            message = Path(json.loads(recipient["data"])["eml_path"]).read_bytes()
+            message = _email_bytes(settings, json.loads(recipient["data"]))
             transport = ((lambda raw, s=service: mailer.gmail_dispatch(s, raw)) if service else
                          (lambda raw, rid=recipient["id"]: f"sim-{event_id}-{rid}"))
             state = mailer.dispatch(db, recipient["id"], payload.mode, message,
