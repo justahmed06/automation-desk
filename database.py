@@ -9,6 +9,15 @@ CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, name TEXT NOT NULL, se
 CREATE TABLE IF NOT EXISTS recipients(id INTEGER PRIMARY KEY, event_id INTEGER NOT NULL REFERENCES events(id), student_id TEXT NOT NULL, data TEXT NOT NULL, status TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS delivery(recipient_id INTEGER NOT NULL REFERENCES recipients(id), mode TEXT NOT NULL CHECK(mode IN ('simulated','live')), state TEXT NOT NULL CHECK(state IN ('PENDING','IN_FLIGHT','SENT','FAILED','NEEDS_RECONCILIATION')), approval_hash TEXT, message_id TEXT, PRIMARY KEY(recipient_id, mode));
 CREATE TABLE IF NOT EXISTS attempts(id INTEGER PRIMARY KEY, recipient_id INTEGER NOT NULL, mode TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, detail TEXT, FOREIGN KEY(recipient_id,mode) REFERENCES delivery(recipient_id,mode));
+CREATE TABLE IF NOT EXISTS roster_previews(
+    id TEXT PRIMARY KEY, event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+    version TEXT NOT NULL, plan TEXT NOT NULL, consumed INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS roster_revisions(
+    id TEXT PRIMARY KEY, event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+    before_snapshot TEXT NOT NULL, after_version TEXT NOT NULL, affected TEXT NOT NULL,
+    undone INTEGER NOT NULL DEFAULT 0
+);
 '''
 
 def connect(path=None):
@@ -22,6 +31,37 @@ def connect(path=None):
     db.execute('PRAGMA foreign_keys=ON;')
     db.executescript(SCHEMA)
     return db
+
+
+class DeliveryProtected(ValueError):
+    pass
+
+
+def delivery_protection(db, event_id):
+    """Resolve edit locks from live history and claims in either delivery mode."""
+    rows = db.execute(
+        "SELECT d.recipient_id,d.state FROM delivery d JOIN recipients r ON r.id=d.recipient_id "
+        "WHERE r.event_id=? AND (d.state='IN_FLIGHT' OR "
+        "(d.mode='live' AND d.state IN ('SENT','NEEDS_RECONCILIATION'))) "
+        "UNION SELECT a.recipient_id,a.state FROM attempts a JOIN recipients r ON r.id=a.recipient_id "
+        "WHERE r.event_id=? AND a.mode='live' AND a.state IN ('SENT','NEEDS_RECONCILIATION')",
+        (event_id, event_id),
+    )
+    labels = {'SENT': 'Sent live', 'NEEDS_RECONCILIATION': 'Live delivery needs reconciliation',
+              'IN_FLIGHT': 'Delivery in progress'}
+    priority = {'IN_FLIGHT': 1, 'NEEDS_RECONCILIATION': 2, 'SENT': 3}
+    protected = {}
+    for rid, state in rows:
+        if rid not in protected or priority[state] > priority[protected[rid]]:
+            protected[rid] = state
+    return {rid: labels[state] for rid, state in protected.items()}
+
+
+def require_mutable(protected, participant_ids):
+    """Call under the same SQLite write transaction as the protected operation."""
+    if protected.keys() & participant_ids:
+        raise DeliveryProtected("A selected participant has live delivery history or an in-flight attempt")
+
 
 def claim(db, recipient_id, mode, digest):
     with db:
