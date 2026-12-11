@@ -926,12 +926,13 @@ deleteEventButton.onclick = async () => {
 };
 
 function clearEvent() {
-    current = selected = qproposal = null;
+    current = selected = null;
+    clearQwenProposal();
     rosterManager.clear();
     deleteEventButton.disabled = true;
     $('#activeEvent').textContent = 'No event selected';
     for (const field of ['#cReady', '#cSkipped', '#cSent', '#cRecon']) $(field).textContent = '0';
-    for (const field of ['#roster', '#longest', '#nameOverlay', '#sendSummary', '#sendResult', '#qresult']) {
+    for (const field of ['#roster', '#longest', '#nameOverlay', '#sendSummary', '#sendResult']) {
         $(field).textContent = '';
     }
     $('#verified').textContent = 'Not verified';
@@ -948,6 +949,7 @@ async function loadEvent(id){
     if(!id)return;
     const event=await api('/api/events/'+id);
     if(String(id)!==eventSwitcher.value)return;
+    clearQwenProposal();
     current=event;reviewBatchProtection();$('#activeEvent').textContent=current.name+' · '+current.sender;$('#cReady').textContent=current.counts.ready;$('#cSkipped').textContent=current.counts.skipped;$('#cSent').textContent=current.counts.sent;$('#cRecon').textContent=current.counts.needs_reconciliation;$('#verified').textContent=current.verified_account||'Not verified';$('#templatePreview').src=`/api/events/${id}/files/template/template.png`;for(const [k,s] of Object.entries({x:'#px',y:'#py',max_width:'#pwidth',font:'#pfont',size:'#psize',color:'#pcolor'}))$(s).value=current.placement[k];$('#longest').textContent=$('#nameOverlay').textContent=current.longest_name;updateOverlay();renderRoster();$('#sendSummary').textContent=`Cc: ${current.cc||'(none)'} · Ready: ${current.counts.ready} · Skipped: ${current.counts.skipped}`;if($('#rosterManagement').classList.contains('active')) await rosterManager.load()}
 eventSwitcher.onchange = async () => {
     const id = eventSwitcher.value;
@@ -1031,7 +1033,22 @@ saveEventButton.onclick = async () => {
     }
 };
 function renderRoster(){if(!current)return;let q=$('#search').value.toLowerCase(),f=$('#filter').value.toUpperCase();let rows=current.recipients.filter(r=>(f==='ALL'||r.status===f)&&(`${r.name} ${r.student_id}`.toLowerCase().includes(q)));$('#roster').innerHTML=rows.map(r=>`<button class="person ${selected&&selected.database_id===r.database_id?'selected':''}" data-id="${r.database_id}"><b>${esc(r.name)}</b><div class="mono">${esc(r.student_id)}</div><div class="badge">${esc(r.status)}${r.reason?' · '+esc(r.reason):''}</div>${r.delivery_protection?`<small class="delivery-protection">Delivery protected · ${esc(r.delivery_protection)}</small>`:''}</button>`).join('');document.querySelectorAll('.person').forEach(b=>b.onclick=()=>selectRecipient(+b.dataset.id))}$('#search').oninput=renderRoster;$('#filter').onchange=renderRoster;
-function selectRecipient(id){selected=current.recipients.find(r=>r.database_id===id);$('#empty').classList.add('hidden');$('#recipientDetail').classList.remove('hidden');$('#pdf').src=selected.pdf_url||'about:blank';$('#rname').value=selected.name;$('#rid').value=selected.student_id;$('#rprogram').value=selected.program;$('#remail').value=selected.email;$('#rselected').value=selected.selected_email;$('#emailPreview').textContent=`To: ${selected.selected_email}\nCc: ${current.cc}\nSubject: ${current.settings.subject}\n\n${current.settings.body.replaceAll('{name}',selected.name)}\n\nAttachment: ${selected.certificate||'(not generated)'}`;reviewRecipientProtection();renderRoster()}
+function selectRecipient(id) {
+    const previousId = selected?.database_id;
+    selected = current.recipients.find(r => r.database_id === id);
+    if (previousId !== id) clearQwenProposal();
+    $('#empty').classList.add('hidden');
+    $('#recipientDetail').classList.remove('hidden');
+    $('#pdf').src = selected.pdf_url || 'about:blank';
+    $('#rname').value = selected.name;
+    $('#rid').value = selected.student_id;
+    $('#rprogram').value = selected.program;
+    $('#remail').value = selected.email;
+    $('#rselected').value = selected.selected_email;
+    $('#emailPreview').textContent = `To: ${selected.selected_email}\nCc: ${current.cc}\nSubject: ${current.settings.subject}\n\n${current.settings.body.replaceAll('{name}',selected.name)}\n\nAttachment: ${selected.certificate||'(not generated)'}`;
+    reviewRecipientProtection();
+    renderRoster();
+}
 const saveRecipientButton = $('#saveRecipient');
 const recipientSaveStatus = document.createElement('div');
 recipientSaveStatus.setAttribute('role', 'status');
@@ -1039,7 +1056,8 @@ saveRecipientButton.after(recipientSaveStatus);
 function reviewRecipientProtection() {
     const protection = selected?.delivery_protection;
     for (const field of ['#rname','#rid','#rprogram','#remail','#rselected']) $(field).readOnly = !!protection;
-    for (const button of [saveRecipientButton,$('#askQwen'),$('#applyQwen')]) button.disabled = !!protection;
+    for (const button of [saveRecipientButton,$('#askQwen')]) button.disabled = !!protection;
+    syncQwenApply();
     recipientSaveStatus.textContent = protection ? `Delivery protected · ${protection}. This participant and their artifacts are read-only.` : '';
     recipientSaveStatus.classList.toggle('delivery-protection', !!protection);
 }
@@ -1067,6 +1085,7 @@ saveRecipientButton.onclick = async () => {
         });
         if (current?.id !== eventId) return;
         current = event;
+        clearQwenProposal();
         $('#cReady').textContent = event.counts.ready;
         $('#cSkipped').textContent = event.counts.skipped;
         $('#longest').textContent = $('#nameOverlay').textContent = event.longest_name;
@@ -1108,29 +1127,50 @@ $('#savePlacement').onclick = async () => {
         }
     }
 };
-$('#askQwen').onclick = async () => {
-    if (!current || selected?.delivery_protection) return;
-    const eventId = current.id;
+let qwenRequestVersion = 0;
+function canApplyQwen() {
+    const validation = qproposal?.validated;
+    return selected && !selected.delivery_protection && validation?.match && !validation.clarification &&
+        validation.match.database_id === selected.database_id;
+}
+function syncQwenApply() {
+    $('#applyQwen').disabled = !canApplyQwen();
+}
+function clearQwenProposal() {
+    qwenRequestVersion++;
     qproposal = null;
+    $('#qresult').textContent = '';
+    syncQwenApply();
+}
+$('#qresult').setAttribute('role', 'status');
+syncQwenApply();
+$('#qnote').oninput = clearQwenProposal;
+$('#askQwen').onclick = async () => {
+    if (!current || !selected || selected.delivery_protection) return;
+    const eventId = current.id;
+    const note = $('#qnote').value;
+    clearQwenProposal();
+    const version = qwenRequestVersion;
     $('#qresult').textContent = 'Getting proposal...';
     try {
         const proposal = await api(`/api/qwen/${eventId}/proposal`, {
-            method: 'POST', body: JSON.stringify({note: $('#qnote').value}),
+            method: 'POST', body: JSON.stringify({note}),
         });
-        if (current?.id !== eventId) return;
+        if (version !== qwenRequestVersion) return;
         qproposal = proposal;
-        $('#qresult').textContent = JSON.stringify(proposal, null, 2);
+        const {clarification, match} = proposal.validated;
+        $('#qresult').textContent = clarification || JSON.stringify(proposal, null, 2);
+        if (!clarification && match && match.database_id !== selected.database_id) {
+            $('#qresult').textContent += '\n\nThis proposal matches a different participant. Select that participant and request a new proposal.';
+        }
+        syncQwenApply();
     } catch (error) {
-        if (current?.id === eventId) $('#qresult').textContent = error.message;
+        if (version === qwenRequestVersion) $('#qresult').textContent = error.message;
     }
 };
 $('#applyQwen').onclick = () => {
-    if (!qproposal || !selected || selected.delivery_protection) return;
-    const {proposal, match} = qproposal.validated;
-    if (!match || match.database_id !== selected.database_id) {
-        $('#qresult').textContent += '\n\nSelect the matched recipient, or enter the correction manually if no row matches.';
-        return;
-    }
+    if (!canApplyQwen()) return;
+    const {proposal} = qproposal.validated;
     if (proposal.name) $('#rname').value = proposal.name;
     if (proposal.student_id) $('#rid').value = proposal.student_id;
     if (proposal.program) $('#rprogram').value = proposal.program;

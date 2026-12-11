@@ -1,4 +1,4 @@
-// Windows browser regressions for UX-320, UX-390, UX-03 and ADD-03.
+// Windows browser regressions for roster layout, validation and Qwen proposal safety.
 // Run with Node 22+ and Chrome: node tests/test_roster_browser.mjs [AutomationDesk.exe]
 import assert from 'node:assert/strict';
 import {spawn, spawnSync} from 'node:child_process';
@@ -81,7 +81,7 @@ try {
         socket.send(JSON.stringify({id,method,params}));
     });
     const js = async expression => {
-        const response = await cdp('Runtime.evaluate',{expression,returnByValue:true});
+        const response = await cdp('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});
         if (response.exceptionDetails) throw Error(response.exceptionDetails.exception?.description || response.exceptionDetails.text);
         return response.result.value;
     };
@@ -127,6 +127,94 @@ try {
     await fill('.irm-addrow:nth-child(6) [data-add=student_id]','91006');
     assert.equal(await js(`document.querySelector('${submit}').disabled`),false);
     console.log('UX-03 and ADD-03 passed');
+
+    // Control response order so stale successes and errors are tested without Ollama timing.
+    const qwenResponse = await fetch(`${base}/api/events`, {method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({name:'Qwen proposal safety fixture', sender:'qa@example.invalid', subject:'Test', body:'Hello {name}',
+            roster_format:'csv', text:'Name,ID,Program\nMira Vale,00124,BSCS\nNora Finch,00205,BSSE',
+            mapping:{name:'Name',student_id:'ID',program:'Program'},
+            template_base64:fs.readFileSync(path.join(checkout,'assets','automation-desk.png')).toString('base64')})});
+    assert.equal(qwenResponse.status,200);
+    const qwenEvent = await qwenResponse.json();
+    const qwenURL = `/api/qwen/${qwenEvent.id}/proposal`;
+    const [mira,nora] = qwenEvent.recipients;
+    await cdp('Page.navigate',{url:base});
+    await waitFor(() => js(`!!document.querySelector('#eventSwitcher option[value="${qwenEvent.id}"]')`), 'Qwen event selector');
+    await fill('#eventSwitcher',String(qwenEvent.id));
+    await waitFor(() => js("document.querySelector('#activeEvent').textContent.includes('Qwen proposal safety fixture')"), 'Qwen event');
+    await click('[data-tab=review]');
+    await js(`{
+        const fetchOriginal = window.fetch.bind(window);
+        window.qwenFixtureRequests = [];
+        window.fetch = (url,options) => url === ${JSON.stringify(qwenURL)} ? new Promise(resolve => {
+            window.qwenFixtureRequests.push({note:JSON.parse(options.body).note,resolve});
+        }) : fetchOriginal(url,options);
+    }`);
+    const select = row => click(`#roster [data-id="${row.database_id}"]`);
+    const qwenState = () => js(`({result:document.querySelector('#qresult').textContent,
+        applyDisabled:document.querySelector('#applyQwen').disabled, name:document.querySelector('#rname').value})`);
+    const startRequest = async () => {
+        const index = await js('window.qwenFixtureRequests.length');
+        await click('#askQwen');
+        assert.equal(await js('window.qwenFixtureRequests.length'),index+1);
+        assert.equal(await js(`window.qwenFixtureRequests[${index}].note`),await js("document.querySelector('#qnote').value"));
+        return index;
+    };
+    const finishRequest = (index,data,ok=true) => js(`(async () => {
+        window.qwenFixtureRequests[${index}].resolve({ok:${ok},json:async()=>(${JSON.stringify(data)})});
+        await new Promise(resolve=>setTimeout(resolve,0));
+    })()`);
+    const renameNora = name => ({validated:{match:{database_id:nora.database_id,student_id:nora.student_id},
+        proposal:{name,student_id:nora.student_id,program:null},clarification:null}});
+    const expectCleared = async message => assert.deepEqual(await qwenState(),
+        {result:'',applyDisabled:true,name:'Nora Finch'},message);
+    const note = 'Correct the name for student ID 00205 to Nora Flinch.';
+    await select(nora);
+    await fill('#qnote',note);
+    await finishRequest(await startRequest(),renameNora('Nora Flinch'));
+    assert.equal((await qwenState()).applyDisabled,false);
+    await select(mira);
+    assert.deepEqual(await qwenState(),{result:'',applyDisabled:true,name:'Mira Vale'},'Switching recipient clears a completed proposal');
+    await select(nora);
+    await expectCleared('Returning to a recipient cannot restore an old proposal');
+    console.log('QWEN-UI-01 passed: completed proposal clears on recipient switch');
+
+    await select(mira);
+    await finishRequest(await startRequest(),renameNora('Nora Flinch'));
+    assert.equal((await qwenState()).applyDisabled,true,'A proposal for a different participant cannot be applied');
+    await click('#applyQwen');
+    assert.equal((await qwenState()).name,'Mira Vale');
+    await select(nora);
+    await expectCleared('A mismatched proposal cannot become applicable by switching to its match');
+    console.log('QWEN-UI-02 passed: Apply requires a match to the selected participant');
+
+    const oldRecipientRequest = await startRequest();
+    await select(mira);
+    await select(nora);
+    await finishRequest(oldRecipientRequest,renameNora('Nora Flinch'));
+    await expectCleared('A response issued before switching away and back must be ignored');
+    console.log('QWEN-UI-03 passed: recipient round trip invalidates pending inference');
+
+    for (const success of [true,false]) {
+        const oldNoteRequest = await startRequest();
+        await fill('#qnote','Use BSCS instead.');
+        await fill('#qnote',note);
+        await finishRequest(oldNoteRequest,success ? renameNora('Nora Flinch') : {detail:'Expired result'},success);
+        await expectCleared('Restoring the original note must not revive an older success or error');
+    }
+    console.log('QWEN-UI-04 passed: note round trip invalidates pending success and error');
+
+    const oldRequest = await startRequest();
+    const newRequest = await startRequest();
+    await finishRequest(newRequest,renameNora('Nora Flinch'));
+    const newState = await qwenState();
+    assert.equal(newState.applyDisabled,false);
+    await finishRequest(oldRequest,renameNora('Stale Result'));
+    assert.deepEqual(await qwenState(),newState,'Late inference must not replace the current proposal');
+    await click('#applyQwen');
+    assert.equal((await qwenState()).name,'Nora Flinch');
+    assert.deepEqual(await (await fetch(`${base}/api/events/${qwenEvent.id}`)).json(),qwenEvent,'Apply only fills the form');
+    console.log('QWEN-UI-05 passed: only the newest request can populate the form');
 } finally {
     socket?.close();
     for (const child of children.reverse()) {
