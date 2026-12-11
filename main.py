@@ -927,6 +927,7 @@ deleteEventButton.onclick = async () => {
 
 function clearEvent() {
     current = selected = qproposal = null;
+    syncQwenApply();
     rosterManager.clear();
     deleteEventButton.disabled = true;
     $('#activeEvent').textContent = 'No event selected';
@@ -948,6 +949,7 @@ async function loadEvent(id){
     if(!id)return;
     const event=await api('/api/events/'+id);
     if(String(id)!==eventSwitcher.value)return;
+    clearQwenProposal();
     current=event;reviewBatchProtection();$('#activeEvent').textContent=current.name+' · '+current.sender;$('#cReady').textContent=current.counts.ready;$('#cSkipped').textContent=current.counts.skipped;$('#cSent').textContent=current.counts.sent;$('#cRecon').textContent=current.counts.needs_reconciliation;$('#verified').textContent=current.verified_account||'Not verified';$('#templatePreview').src=`/api/events/${id}/files/template/template.png`;for(const [k,s] of Object.entries({x:'#px',y:'#py',max_width:'#pwidth',font:'#pfont',size:'#psize',color:'#pcolor'}))$(s).value=current.placement[k];$('#longest').textContent=$('#nameOverlay').textContent=current.longest_name;updateOverlay();renderRoster();$('#sendSummary').textContent=`Cc: ${current.cc||'(none)'} · Ready: ${current.counts.ready} · Skipped: ${current.counts.skipped}`;if($('#rosterManagement').classList.contains('active')) await rosterManager.load()}
 eventSwitcher.onchange = async () => {
     const id = eventSwitcher.value;
@@ -1039,7 +1041,8 @@ saveRecipientButton.after(recipientSaveStatus);
 function reviewRecipientProtection() {
     const protection = selected?.delivery_protection;
     for (const field of ['#rname','#rid','#rprogram','#remail','#rselected']) $(field).readOnly = !!protection;
-    for (const button of [saveRecipientButton,$('#askQwen'),$('#applyQwen')]) button.disabled = !!protection;
+    for (const button of [saveRecipientButton,$('#askQwen')]) button.disabled = !!protection;
+    syncQwenApply();
     recipientSaveStatus.textContent = protection ? `Delivery protected · ${protection}. This participant and their artifacts are read-only.` : '';
     recipientSaveStatus.classList.toggle('delivery-protection', !!protection);
 }
@@ -1067,6 +1070,7 @@ saveRecipientButton.onclick = async () => {
         });
         if (current?.id !== eventId) return;
         current = event;
+        clearQwenProposal();
         $('#cReady').textContent = event.counts.ready;
         $('#cSkipped').textContent = event.counts.skipped;
         $('#longest').textContent = $('#nameOverlay').textContent = event.longest_name;
@@ -1108,24 +1112,38 @@ $('#savePlacement').onclick = async () => {
         }
     }
 };
+function syncQwenApply() {
+    const validation = qproposal?.validated;
+    $('#applyQwen').disabled = !selected || !!selected.delivery_protection || !validation?.match || !!validation.clarification;
+}
+function clearQwenProposal() {
+    qproposal = null;
+    $('#qresult').textContent = '';
+    syncQwenApply();
+}
+$('#qresult').setAttribute('role', 'status');
+syncQwenApply();
+$('#qnote').oninput = clearQwenProposal;
 $('#askQwen').onclick = async () => {
     if (!current || selected?.delivery_protection) return;
-    const eventId = current.id;
-    qproposal = null;
+    const event = current;
+    const note = $('#qnote').value;
+    clearQwenProposal();
     $('#qresult').textContent = 'Getting proposal...';
     try {
-        const proposal = await api(`/api/qwen/${eventId}/proposal`, {
-            method: 'POST', body: JSON.stringify({note: $('#qnote').value}),
+        const proposal = await api(`/api/qwen/${event.id}/proposal`, {
+            method: 'POST', body: JSON.stringify({note}),
         });
-        if (current?.id !== eventId) return;
+        if (current !== event || $('#qnote').value !== note) return;
         qproposal = proposal;
-        $('#qresult').textContent = JSON.stringify(proposal, null, 2);
+        $('#qresult').textContent = proposal.validated.clarification || JSON.stringify(proposal, null, 2);
+        syncQwenApply();
     } catch (error) {
-        if (current?.id === eventId) $('#qresult').textContent = error.message;
+        if (current === event && $('#qnote').value === note) $('#qresult').textContent = error.message;
     }
 };
 $('#applyQwen').onclick = () => {
-    if (!qproposal || !selected || selected.delivery_protection) return;
+    if ($('#applyQwen').disabled) return;
     const {proposal, match} = qproposal.validated;
     if (!match || match.database_id !== selected.database_id) {
         $('#qresult').textContent += '\n\nSelect the matched recipient, or enter the correction manually if no row matches.';
