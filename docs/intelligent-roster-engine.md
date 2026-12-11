@@ -1,6 +1,6 @@
 # Roster management
 
-Choose an event and open **Roster**. The six workflows run offline. Review still offers individual certificate and email editing and the existing optional single-note Qwen correction.
+Choose an event and open **Roster** to use IRM 2.0. All six workflows run offline. Review also offers individual certificate and email editing and optional single-note Qwen correction. [Local Qwen setup](installation.md#optional-local-qwen)
 
 | Workflow | Available actions |
 | --- | --- |
@@ -12,6 +12,8 @@ Choose an event and open **Roster**. The six workflows run offline. Review still
 | Archive participants | Choose rows and confirm archive intent before creating a preview. Delivery records and reserved identities stay intact. |
 
 Changes show before-and-after values, counts, and review flags. Applying requires approval of the versioned preview. Reload the roster if another edit makes a preview stale. Undo is available for the latest eligible revision, including after reopening the app. Later roster changes or live delivery can make a revision ineligible. Each batch supports up to 500 selected or newly added participants.
+
+In Review, Qwen can propose an individual correction from pasted text. A conflict between a name and a student ID requires clarification. A proposal can fill only the matching selected participant's form. Switching participants or editing the note invalidates previous proposals and pending responses. Click **Save and regenerate** when the form is correct.
 
 ## Local API and operation behavior
 
